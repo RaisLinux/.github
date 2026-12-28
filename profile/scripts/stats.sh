@@ -1,14 +1,24 @@
 #!/usr/bin/env bash
-# Minimal GitHub stats cards (terminal style) - GitHub REST API, curl + jq only, no token needed
+# Minimal GitHub stats cards for an organization (terminal style) - GitHub REST API, curl + jq only, no token needed
 set -euo pipefail
 
-USER="${GH_USER:-jasurlive}"
-DAYS=90      # language window
-HALF_LIFE=14 # days; a commit's weight halves every HALF_LIFE days
+ORG="${GH_ORG:-RaisLinux}"
+HOST="rais@linux" # prompt shown on the cards
 
 api() {
   curl -fsS -H "User-Agent: stats-card" -H "Accept: application/vnd.github+json" \
     ${GITHUB_TOKEN:+-H "Authorization: Bearer $GITHUB_TOKEN"} "https://api.github.com$1"
+}
+# commits on the default branch = number of 1-commit pages (search doesn't cover new orgs); empty repo -> 0
+commits() {
+  local head
+  head=$(curl -sS -I -H "User-Agent: stats-card" ${GITHUB_TOKEN:+-H "Authorization: Bearer $GITHUB_TOKEN"} \
+    "https://api.github.com/repos/$1/commits?per_page=1" | tr -d '\r')
+  case $(awk 'NR==1{print $2}' <<<"$head") in
+    200) sed -n 's/^link:.*[?&]page=\([0-9]*\)>; rel="last".*/\1/Ip' <<<"$head" | grep . || echo 1 ;;
+    409) echo 0 ;;
+    *) echo "commits: request failed for $1" >&2; return 1 ;;
+  esac
 }
 count() { api "/search/$1" | jq .total_count; }
 commas() { sed ':a;s/\B[0-9]\{3\}\>/,&/;ta' <<<"$1"; }
@@ -17,35 +27,35 @@ esc() { sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g; s/"/\&quot;/g' <<<"$1"; }
 # ---------- data ----------
 repos="[]"
 for ((page = 1; ; page++)); do
-  batch=$(api "/users/$USER/repos?per_page=100&type=owner&page=$page")
+  batch=$(api "/orgs/$ORG/repos?per_page=100&type=public&page=$page")
   repos=$(jq -s '.[0] + [.[1][] | select(.fork | not)]' <<<"$repos $batch")
   (($(jq length <<<"$batch") < 100)) && break
 done
 
-labels=("Total stars" "Commits" "Pull requests" "Issues")
+# this repo (.github) is only the profile page: not counted
+repos=$(jq 'map(select(.name != ".github"))' <<<"$repos")
+total=0 bytes="[]"
+while read -r repo; do
+  n=$(commits "$repo")
+  total=$((total + n))
+  batch=$(api "/repos/$repo/languages")
+  bytes=$(jq -s '.[0] + [.[1] | to_entries[]]' <<<"$bytes $batch")
+done < <(jq -r '.[].full_name' <<<"$repos")
+
+labels=("Repositories" "Total stars" "Commits" "Pull requests" "Issues")
 values=(
+  "$(jq length <<<"$repos")"
   "$(jq 'map(.stargazers_count) | add // 0' <<<"$repos")"
-  "$(count "commits?q=author:$USER")"
-  "$(count "issues?q=author:$USER+type:pr")"
-  "$(count "issues?q=author:$USER+type:issue")"
+  "$total"
+  "$(count "issues?q=org:$ORG+type:pr")"
+  "$(count "issues?q=org:$ORG+type:issue")"
 )
 
-# commits in the window, newest first (max 3 pages: stays under the 10/min search limit)
-commits="[]"
-since=$(date -ud "$DAYS days ago" +%F)
-for ((page = 1; page <= 3; page++)); do
-  batch=$(api "/search/commits?q=author:$USER+author-date:>$since&sort=author-date&per_page=100&page=$page")
-  commits=$(jq -s '.[0] + [.[1].items[] | {repo: .repository.full_name, day: .commit.author.date[:10]}]' <<<"$commits $batch")
-  (($(jq '.items | length' <<<"$batch") < 100)) && break
-done
-
-# top 6 languages as % of decayed commit weight; no commits -> % of repos ("percent<TAB>language")
-mapfile -t langs < <(jq -r --argjson c "$commits" --argjson h "$HALF_LIFE" '
-  (map({(.full_name): .language}) | add) as $lang
-  | ([$c[] | {l: $lang[.repo], w: pow(0.5; (now - (.day + "T00:00:00Z" | fromdateiso8601)) / 86400 / $h)} | select(.l)]
-    | select(length > 0)) // map({l: .language, w: 1} | select(.l))
-  | group_by(.l) | map([(map(.w) | add), .[0].l]) | (map(.[0]) | add) as $t
-  | sort_by(-.[0]) | .[:6][] | [(.[0] * 100 / $t | round), .[1]] | select(.[0] > 0) | @tsv' <<<"$repos")
+# top 6 languages as % of code bytes in all repos ("percent<TAB>language")
+mapfile -t langs < <(jq -r '
+  (map(.value) | add) as $t
+  | group_by(.key) | map([(map(.value) | add), .[0].key])
+  | sort_by(-.[0]) | .[:6][] | [(.[0] * 100 / $t | round), .[1]] | select(.[0] > 0) | @tsv' <<<"$bytes")
 
 # ---------- style ----------
 BG="#0d1117" BORDER="#30363d" TEXT="#c9d1d9" MUTED="#8b949e" PROMPT="#3fb950"
@@ -57,7 +67,7 @@ declare -A LANG_COLORS=(
   [C]="#555555" ["C++"]="#f34b7d" ["C#"]="#178600" [Go]="#00ADD8" [Rust]="#dea584"
   [PHP]="#4F5D95" [Ruby]="#701516" [Swift]="#F05138" [Kotlin]="#A97BFF" [Dart]="#00B4AB"
   [Shell]="#89e051" [Vue]="#41b883" [Svelte]="#ff3e00" [Lua]="#000080" [R]="#198CE7"
-  [Dockerfile]="#384d54" [Astro]="#ff5a03" [Solidity]="#AA6746"
+  [Dockerfile]="#384d54" [Makefile]="#427819" [Astro]="#ff5a03" [Solidity]="#AA6746"
 )
 
 # shared size: both cards grow to fit the longer one (langs = bar + legend)
@@ -71,7 +81,7 @@ card() { # $1 = command name, $2 = body
 <svg xmlns="http://www.w3.org/2000/svg" width="$W" height="$H" viewBox="0 0 $W $H">
 <style>text{font:13px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}</style>
 <rect x="0.5" y="0.5" width="$((W - 1))" height="$((H - 1))" rx="8" fill="$BG" stroke="$BORDER"/>
-<text x="20" y="34" fill="$PROMPT">$(esc "$USER")@framework ❯ <tspan fill="$TEXT">cat $1.md</tspan></text>
+<text x="20" y="34" fill="$PROMPT">$(esc "$HOST") ❯ <tspan fill="$TEXT">cat $1.md</tspan></text>
 $2
 </svg>
 EOF
@@ -98,7 +108,7 @@ langs_body="<clipPath id=\"bar\"><rect x=\"20\" y=\"$by\" width=\"260\" height=\
 ${legend%$'\n'}"
 
 # ---------- typing banner (CSS only, plays once) ----------
-CODE='console.log("the secret to success: start, then give up, then blame the universe");'
+CODE='echo "the secret to success: start, then give up, then blame the universe"'
 N=$((${#CODE} + 2))                                  # + "❯ " prefix
 TW=$(awk "BEGIN{print $N * 8.4}")                    # 8.4px per char at 14px monospace
 DUR=$(awk "BEGIN{print $N * 0.05}")
