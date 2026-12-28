@@ -17,5 +17,7 @@ In honor of Rais Buva memes.
 
 | | |
 |---|---|
+| [raisdesk](https://github.com/RaisLinux/raisdesk) | Lightweight, dark Arch Linux interface for minimalists |
+| [raiscode](https://github.com/RaisLinux/raiscode) | Terminal code editor mixing VS Code, Helix and Vim |
 | [raisfiles](https://github.com/RaisLinux/raisfiles) | Simple, minimal file manager for Wayland |
-| [raisdesk](https://github.com/jasurlive/raisdesk) | Lightweight, dark Arch Linux interface for minimalists |
+| [raisweb](https://github.com/RaisLinux/raisweb) | Simple web kiosk for React apps |
